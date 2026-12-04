@@ -20,6 +20,7 @@ export default function App() {
   const [routine, setRoutine] = useState(initialRoutine);
   const [roomDetails, setRoomDetails] = useState(initialRoomDetails);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [shiftPrefill, setShiftPrefill] = useState(null);
 
   // Restore authenticated session on mount
   useEffect(() => {
@@ -121,15 +122,26 @@ export default function App() {
     setCurrentPage('Dashboard');
   };
 
-  const handleRoutineUpdated = (newRoutines, mode = 'replace', newRoomDetails = null) => {
+  const handleRoutineUpdated = (newRoutines, mode = 'replace', newRoomDetails = null, removedIds = []) => {
+    const removeSet = new Set((removedIds || []).map((id) => String(id)));
     if (mode === 'append') {
-      setRoutine(prev => [...prev, ...newRoutines]);
+      setRoutine(prev => [
+        ...prev.filter(item => !removeSet.has(String(item._id || ''))),
+        ...newRoutines
+      ]);
+    } else if (mode === 'remove') {
+      setRoutine(prev => prev.filter(item => !removeSet.has(String(item._id || ''))));
     } else {
       setRoutine(newRoutines);
     }
     if (newRoomDetails && typeof newRoomDetails === 'object') {
       setRoomDetails(prev => ({ ...prev, ...newRoomDetails }));
     }
+  };
+
+  const handleRequestShiftFromRoutine = (entriesToShift) => {
+    setShiftPrefill(entriesToShift);
+    setCurrentPage('UpdateRoutine');
   };
 
   const renderContent = () => {
@@ -149,9 +161,22 @@ export default function App() {
       case 'MyBookings':
         return <MyBookings bookings={myBookings} setMyBookings={setMyBookings} setGlobalBookings={setGlobalBookings} />;
       case 'CurrentRoutine':
-        return <CurrentRoutine routine={routine} setRoutine={setRoutine} user={user} />;
+        return <CurrentRoutine
+                  routine={routine}
+                  setRoutine={setRoutine}
+                  user={user}
+                  onShiftClass={handleRequestShiftFromRoutine}
+                />;
       case 'UpdateRoutine':
-        return <UpdateRoutine user={user} routine={routine} setRoutine={setRoutine} roomDetails={roomDetails} setRoomDetails={setRoomDetails} />;
+        return <UpdateRoutine
+                  user={user}
+                  routine={routine}
+                  setRoutine={setRoutine}
+                  roomDetails={roomDetails}
+                  setRoomDetails={setRoomDetails}
+                  shiftPrefill={shiftPrefill}
+                  clearShiftPrefill={() => setShiftPrefill(null)}
+                />;
       case 'AdminPanel':
         return <AdminPanel user={user} setUser={setUser} onRoutineUpdated={handleRoutineUpdated} />;
       case 'MyProfile':

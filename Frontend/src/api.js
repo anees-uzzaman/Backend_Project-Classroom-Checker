@@ -163,6 +163,24 @@ export const routineAPI = {
     });
   },
 
+  async shiftRoutineEntries(payload) {
+    return await request('/routine/shift', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async auditRoutine() {
+    return await request('/routine/audit', { method: 'GET' });
+  },
+
+  async cleanupRoutine(payload) {
+    return await request('/routine/cleanup', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
   async deleteRoutineEntry(entryId) {
     return await request(`/routine/${encodeURIComponent(entryId)}`, {
       method: 'DELETE'

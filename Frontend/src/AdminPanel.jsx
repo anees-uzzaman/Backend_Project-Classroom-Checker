@@ -5,7 +5,13 @@ import { parseRoutineWorkbook } from './routineParser';
 import Toast from './Toast';
 
 export default function AdminPanel({ user, setUser, onRoutineUpdated }) {
-  const [activeTab, setActiveTab] = useState('routineReader'); // 'routineReader' | 'approvals' | 'roles'
+  const [activeTab, setActiveTab] = useState('routineReader'); // 'routineReader' | 'approvals' | 'cleanup' | 'roles'
+
+  // Schedule Audit & Cleanup state
+  const [auditData, setAuditData] = useState(null);
+  const [isAuditing, setIsAuditing] = useState(false);
+  const [selectedCleanupIds, setSelectedCleanupIds] = useState([]);
+  const [isCleaningUp, setIsCleaningUp] = useState(false);
 
   // Routine Approvals state
   const [routineRequests, setRoutineRequests] = useState([]);
@@ -68,10 +74,60 @@ export default function AdminPanel({ user, setUser, onRoutineUpdated }) {
     }
   };
 
+  const runAudit = async () => {
+    if (!isAdmin) return;
+    setIsAuditing(true);
+    try {
+      const data = await routineAPI.auditRoutine();
+      setAuditData(data);
+      setSelectedCleanupIds([]);
+    } catch (err) {
+      setToast({
+        message: err.message || 'Failed to audit master routine.',
+        type: 'error',
+        id: Date.now()
+      });
+    } finally {
+      setIsAuditing(false);
+    }
+  };
+
   useEffect(() => {
     fetchUsers();
     fetchRoutineRequests();
+    runAudit();
   }, [isAdmin]);
+
+  const handleCleanup = async ({ removeExactDuplicates = false, deleteIds = [] } = {}) => {
+    setIsCleaningUp(true);
+    try {
+      const res = await routineAPI.cleanupRoutine({ removeExactDuplicates, deleteIds });
+      const fresh = await routineAPI.getRoutines().catch(() => null);
+      if (fresh && Array.isArray(fresh.routine) && onRoutineUpdated) {
+        onRoutineUpdated(fresh.routine, 'replace');
+      }
+      setToast({
+        message: res.message || 'Cleanup complete.',
+        type: 'success',
+        id: Date.now()
+      });
+      await runAudit();
+    } catch (err) {
+      setToast({
+        message: err.message || 'Cleanup failed.',
+        type: 'error',
+        id: Date.now()
+      });
+    } finally {
+      setIsCleaningUp(false);
+    }
+  };
+
+  const toggleCleanupId = (id) => {
+    setSelectedCleanupIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
 
   const handleApproveRequest = async (reqItem) => {
     setProcessingRequestId(reqItem._id);
@@ -81,14 +137,15 @@ export default function AdminPanel({ user, setUser, onRoutineUpdated }) {
       if (res && res.request) {
         setRoutineRequests(prev => prev.map(r => r._id === reqItem._id ? res.request : r));
       }
-      if (res && res.routineEntry && onRoutineUpdated) {
+      const addedList = res?.addedEntries || (res?.routineEntry ? [res.routineEntry] : []);
+      if (onRoutineUpdated && (addedList.length > 0 || (res?.removedIds && res.removedIds.length > 0))) {
         const roomUpdate = res.updatedRoomDetails
           ? { [res.updatedRoomDetails.room]: res.updatedRoomDetails.details }
           : null;
-        onRoutineUpdated([res.routineEntry], 'append', roomUpdate);
+        onRoutineUpdated(addedList, 'append', roomUpdate, res.removedIds || []);
       }
       setToast({
-        message: res.message || `Approved ${reqItem.course} and added to master routine.`,
+        message: res.message || `Approved ${reqItem.course} and updated master routine.`,
         type: 'success',
         id: Date.now()
       });
@@ -425,6 +482,20 @@ export default function AdminPanel({ user, setUser, onRoutineUpdated }) {
         <button
           type="button"
           role="tab"
+          aria-selected={activeTab === 'cleanup'}
+          className={activeTab === 'cleanup' ? 'active' : ''}
+          onClick={() => setActiveTab('cleanup')}
+        >
+          <span className="tab-icon" aria-hidden="true"><IconSearch /></span> Audit &amp; Cleanup
+          {auditData && (auditData.exactDuplicates.length + auditData.slotCollisions.length + auditData.courseClusters.length) > 0 && (
+            <span className="tab-count-badge">
+              {auditData.exactDuplicates.length + auditData.slotCollisions.length + auditData.courseClusters.length}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeTab === 'roles'}
           className={activeTab === 'roles' ? 'active' : ''}
           onClick={() => setActiveTab('roles')}
@@ -481,8 +552,16 @@ export default function AdminPanel({ user, setUser, onRoutineUpdated }) {
                     return (
                       <tr key={req._id}>
                         <td>
-                          <strong>{req.requestedByName || req.requestedBy}</strong>
+                          <span className={`user-chip ${req.requestType === 'replace' ? 'badge-danger' : req.requestType === 'shift' ? 'badge-warning' : 'badge-neutral'}`} style={{ marginBottom: '0.25rem' }}>
+                            {(req.requestType || 'add').toUpperCase()}
+                          </span>
+                          <strong style={{ display: 'block' }}>{req.requestedByName || req.requestedBy}</strong>
                           <span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)' }}>ID: {req.requestedBy}</span>
+                          {req.conflictSummary && (
+                            <span style={{ display: 'block', fontSize: '0.74rem', color: 'var(--warning-text)', marginTop: '0.25rem', fontWeight: 600 }}>
+                              {req.conflictSummary}
+                            </span>
+                          )}
                           {req.note && (
                             <span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.2rem', fontStyle: 'italic' }}>
                               &ldquo;{req.note}&rdquo;
@@ -491,7 +570,9 @@ export default function AdminPanel({ user, setUser, onRoutineUpdated }) {
                         </td>
                         <td>
                           <strong>{req.day}</strong>
-                          <span style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)' }}>{req.time}</span>
+                          <span style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                            {Array.isArray(req.targetSlots) && req.targetSlots.length > 0 ? req.targetSlots.join(' & ') : req.time}
+                          </span>
                         </td>
                         <td>
                           <span className="user-chip badge-primary">
@@ -500,7 +581,9 @@ export default function AdminPanel({ user, setUser, onRoutineUpdated }) {
                         </td>
                         <td>
                           <code>{req.course}</code>
-                          <span style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-muted)' }}>Faculty: {req.faculty}</span>
+                          <span style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                            Faculty: {req.faculty} • {req.isLab ? 'Lab' : 'Theory'}
+                          </span>
                         </td>
                         <td>
                           <span className="routine-room-badge">{req.room}</span>
@@ -565,6 +648,141 @@ export default function AdminPanel({ user, setUser, onRoutineUpdated }) {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+        </div>
+      ) : activeTab === 'cleanup' ? (
+        <div className="card-panel">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+              <div className="icon-tile icon-tile-warning" aria-hidden="true">
+                <IconSearch />
+              </div>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700 }}>Schedule Audit &amp; Duplicate Cleanup</h3>
+                <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                  Detect and remove duplicate classes, leftover shifted slots, or overlapping room/section collisions.
+                </p>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button type="button" className="secondary-btn small-btn" onClick={runAudit} disabled={isAuditing || isCleaningUp}>
+                {isAuditing ? 'Scanning...' : 'Re-scan Routine'}
+              </button>
+              {selectedCleanupIds.length > 0 && (
+                <button
+                  type="button"
+                  className="cancel-btn small-btn"
+                  disabled={isCleaningUp}
+                  onClick={() => handleCleanup({ deleteIds: selectedCleanupIds })}
+                >
+                  {isCleaningUp ? 'Removing...' : `Remove Selected (${selectedCleanupIds.length})`}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!auditData || isAuditing ? (
+            <div style={{ padding: '2rem', textAlign: 'center' }}><div className="spinner"></div></div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              {/* Exact Duplicates */}
+              <div className="routine-cleanup-section">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+                  <h4 style={{ margin: 0 }}>Exact Duplicate Rows ({auditData.exactDuplicates.length})</h4>
+                  {auditData.exactDuplicates.length > 0 && (
+                    <button
+                      type="button"
+                      className="cancel-btn small-btn"
+                      disabled={isCleaningUp}
+                      onClick={() => handleCleanup({ removeExactDuplicates: true })}
+                    >
+                      Remove All Exact Duplicates
+                    </button>
+                  )}
+                </div>
+                {auditData.exactDuplicates.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)' }}>No exact duplicate rows found.</p>
+                ) : (
+                  <div className="routine-cleanup-list">
+                    {auditData.exactDuplicates.map(({ duplicate }) => (
+                      <label key={duplicate._id} className="routine-cleanup-item">
+                        <input
+                          type="checkbox"
+                          checked={selectedCleanupIds.includes(duplicate._id)}
+                          onChange={() => toggleCleanupId(duplicate._id)}
+                        />
+                        <span>
+                          <strong>{duplicate.course}</strong> • Sec {duplicate.section} • {duplicate.faculty} • {duplicate.day} {duplicate.time} • Room {duplicate.room}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Slot Collisions */}
+              <div className="routine-cleanup-section">
+                <h4 style={{ margin: '0 0 0.75rem' }}>Slot Collisions ({auditData.slotCollisions.length})</h4>
+                {auditData.slotCollisions.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)' }}>No conflicting room, faculty, or section overlaps found.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    {auditData.slotCollisions.map((col, idx) => (
+                      <div key={idx} className="routine-cleanup-cluster">
+                        <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--danger-text)', marginBottom: '0.45rem' }}>
+                          {col.day} • {col.time} — {col.reasons.join(', ')}
+                        </div>
+                        {col.entries.map((entry) => (
+                          <label key={entry._id} className="routine-cleanup-item">
+                            <input
+                              type="checkbox"
+                              checked={selectedCleanupIds.includes(entry._id)}
+                              onChange={() => toggleCleanupId(entry._id)}
+                            />
+                            <span>
+                              <strong>{entry.course}</strong> ({entry.isLab ? 'Lab' : 'Theory'}) • Sec {entry.section} • Faculty {entry.faculty} • Room {entry.room}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Shifted / Duplicate Course Clusters */}
+              <div className="routine-cleanup-section">
+                <h4 style={{ margin: '0 0 0.35rem' }}>Repeated Course / Shifted Lab Clusters ({auditData.courseClusters.length})</h4>
+                <p style={{ margin: '0 0 0.75rem', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                  Courses appearing across multiple days for a lab or &gt;2 slots/week (e.g. an old unremoved Tuesday lab alongside a shifted Saturday slot). Tick stale rows to delete.
+                </p>
+                {auditData.courseClusters.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)' }}>No repeated lab or &gt;2-slot course clusters found.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    {auditData.courseClusters.map((cl, idx) => (
+                      <div key={idx} className="routine-cleanup-cluster">
+                        <div style={{ fontSize: '0.84rem', fontWeight: 700, marginBottom: '0.45rem' }}>
+                          {cl.course} • Sec {cl.section} • Faculty {cl.faculty} ({cl.slotCount} slots across {cl.days.join(', ')})
+                        </div>
+                        {cl.entries.map((entry) => (
+                          <label key={entry._id} className="routine-cleanup-item">
+                            <input
+                              type="checkbox"
+                              checked={selectedCleanupIds.includes(entry._id)}
+                              onChange={() => toggleCleanupId(entry._id)}
+                            />
+                            <span>
+                              {entry.day} • {entry.time} • Room {entry.room} • Sec {entry.section} ({entry.isLab ? 'Lab' : 'Theory'})
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

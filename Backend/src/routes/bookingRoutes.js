@@ -2,6 +2,7 @@ const express = require('express');
 const Booking = require('../../models/Booking');
 const Routine = require('../../models/Routine');
 const { authenticateToken } = require('../middleware/auth');
+const { normalizeRoomKey } = require('../utils/routineConflicts');
 
 const router = express.Router();
 
@@ -32,12 +33,10 @@ router.post('/', authenticateToken, async (req, res) => {
       return res.status(400).json({ message: `Room '${cleanRoom}' cannot be booked as a physical classroom.` });
     }
 
-    // Check if a regular class is scheduled in Routine at this day, time, and room
-    const scheduledClass = await Routine.findOne({
-      room: cleanRoom,
-      day: cleanDay,
-      time: cleanTime
-    });
+    // Check if a regular class is scheduled in Routine at this day, time, and normalized room
+    const daySlotClasses = await Routine.find({ day: cleanDay, time: cleanTime });
+    const targetRoomKey = normalizeRoomKey(cleanRoom);
+    const scheduledClass = daySlotClasses.find((c) => normalizeRoomKey(c.room) === targetRoomKey);
     if (scheduledClass) {
       return res.status(409).json({
         message: `Room ${cleanRoom} has a scheduled class (${scheduledClass.course} - Sec ${scheduledClass.section}) on ${cleanDay} at ${cleanTime}.`
@@ -45,11 +44,8 @@ router.post('/', authenticateToken, async (req, res) => {
     }
 
     // Check if another user already booked this room for this day and time
-    const existing = await Booking.findOne({
-      room: cleanRoom,
-      day: cleanDay,
-      time: cleanTime
-    });
+    const daySlotBookings = await Booking.find({ day: cleanDay, time: cleanTime });
+    const existing = daySlotBookings.find((b) => normalizeRoomKey(b.room) === targetRoomKey);
     if (existing) {
       return res.status(409).json({
         message: `Room ${cleanRoom} is already booked for ${cleanDay} at ${cleanTime}.`

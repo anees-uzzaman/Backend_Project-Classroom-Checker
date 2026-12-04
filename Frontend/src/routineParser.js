@@ -71,6 +71,48 @@ export function matchesStudentSection(entrySection, studentSection) {
   return e === base;
 }
 
+export function normalizeSectionName(sec) {
+  const clean = String(sec || '').trim().toUpperCase();
+  const m = clean.match(/^(.+?)\s*-\s*(I|II)$/i);
+  if (m) return `${m[1].trim()} - ${m[2].toUpperCase()}`;
+  return clean;
+}
+
+export function getBaseSection(sec) {
+  return normalizeSectionName(sec).split('-')[0].trim();
+}
+
+export function getSectionGroup(sec) {
+  const norm = normalizeSectionName(sec);
+  if (!norm.includes('-')) return '';
+  return norm.split('-')[1].trim();
+}
+
+export function sectionsOverlap(secA, secB) {
+  const a = normalizeSectionName(secA);
+  const b = normalizeSectionName(secB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (getBaseSection(a) !== getBaseSection(b)) return false;
+  return !a.includes('-') || !b.includes('-');
+}
+
+export function formatSectionWithGroup(baseSection, splitGroup, isLab) {
+  const base = getBaseSection(baseSection);
+  if (!base) return '';
+  if (!isLab) return base;
+  if (splitGroup === 'I' || splitGroup === 'II') {
+    return `${base} - ${splitGroup}`;
+  }
+  return base;
+}
+
+export function getNextTimeSlot(slot) {
+  const idx = TIME_SLOTS.indexOf(slot);
+  if (idx === -1 || idx + 1 >= TIME_SLOTS.length) return '';
+  return TIME_SLOTS[idx + 1];
+}
+
 export function extractFacultyNamesFromWorkbook(workbook) {
   const facultyNames = {};
 

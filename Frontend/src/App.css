@@ -1665,34 +1665,33 @@ select:focus-visible,
   to { opacity: 1; transform: scale(1); }
 }
 
-/* ===== Toast Notification ===== */
+/* ===== Toast Notification (Centered) ===== */
 .toast {
   position: fixed;
-  bottom: 1.5rem;
-  right: 1.5rem;
+  top: 50%;
+  left: 50%;
   display: flex;
   align-items: center;
-  gap: 0.7rem;
-  padding: 0.85rem 1rem;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.22);
   font-weight: 600;
-  font-size: 0.9rem;
-  z-index: 2000;
-  min-width: 280px;
-  max-width: 420px;
+  font-size: 0.94rem;
+  z-index: 2500;
+  width: min(460px, calc(100vw - 2rem));
   transition: opacity var(--transition-base), transform var(--transition-base);
-  border: 1px solid;
+  border: 1.5px solid;
 }
 
 .toast-visible {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate(-50%, -50%) scale(1);
 }
 
 .toast-hidden {
   opacity: 0;
-  transform: translateY(14px);
+  transform: translate(-50%, -50%) scale(0.95);
 }
 
 .toast-success {
@@ -1863,10 +1862,7 @@ select:focus-visible,
   }
 
   .toast {
-    left: 1rem;
-    right: 1rem;
-    bottom: 1rem;
-    min-width: auto;
+    width: calc(100vw - 2rem);
   }
 }
 
@@ -1927,4 +1923,343 @@ select:focus-visible,
   .modal-actions {
     flex-direction: column-reverse;
   }
+}
+
+/* ===== Admin Dashboard Weekly Matrix Table ===== */
+.admin-matrix-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.admin-matrix-card {
+  background: var(--surface);
+  border: 1.5px solid #1e293b;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.admin-matrix-section-bar {
+  padding: 0.55rem 1rem;
+  background: #1e293b;
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.admin-matrix-table {
+  width: 100%;
+  min-width: 820px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  color: #111827;
+  font-size: 0.8rem;
+}
+
+.admin-matrix-corner,
+.admin-matrix-slot-th {
+  background: #cfe2f3;
+  color: #111827;
+  font-weight: 700;
+  text-align: center;
+  padding: 0.65rem 0.45rem;
+  border-right: 1.5px solid #1e293b;
+  border-bottom: 2px solid #1e293b;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.admin-matrix-corner {
+  width: 112px;
+}
+
+.admin-matrix-slot-th:last-child {
+  border-right: none;
+}
+
+.admin-matrix-row-peach .admin-matrix-day-cell,
+.admin-matrix-row-peach .admin-matrix-cell {
+  background: #fce5cd;
+}
+
+.admin-matrix-row-sage .admin-matrix-day-cell,
+.admin-matrix-row-sage .admin-matrix-cell {
+  background: #b6d7a8;
+}
+
+.admin-matrix-row-off .admin-matrix-day-cell,
+.admin-matrix-row-off .admin-matrix-off-cell {
+  background: #ffffff;
+}
+
+.admin-matrix-day-cell {
+  font-weight: 700;
+  text-align: center;
+  vertical-align: middle;
+  padding: 0.75rem 0.5rem;
+  border-right: 2px solid #1e293b;
+  border-bottom: 1.5px solid #1e293b;
+  color: #111827;
+  font-size: 0.8rem;
+  letter-spacing: 0.02em;
+}
+
+.admin-matrix-row:last-child .admin-matrix-day-cell,
+.admin-matrix-row:last-child .admin-matrix-cell,
+.admin-matrix-row:last-child .admin-matrix-off-cell {
+  border-bottom: none;
+}
+
+.admin-matrix-off-cell {
+  text-align: center;
+  vertical-align: middle;
+  padding: 0.85rem;
+  border-bottom: 1.5px solid #1e293b;
+  font-weight: 600;
+  color: #111827;
+}
+
+.admin-matrix-cell {
+  padding: 0;
+  vertical-align: stretch;
+  border-right: 1.5px solid #1e293b;
+  border-bottom: 1.5px solid #1e293b;
+  height: 1px;
+}
+
+.admin-matrix-cell:last-child {
+  border-right: none;
+}
+
+.admin-matrix-cell-empty {
+  vertical-align: middle;
+  text-align: center;
+}
+
+.admin-matrix-x {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 58px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.admin-matrix-stack {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.admin-matrix-class {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.admin-matrix-class + .admin-matrix-class {
+  border-top: 1.5px solid #1e293b;
+}
+
+.admin-matrix-course {
+  padding: 0.45rem 0.4rem;
+  text-align: center;
+  font-weight: 600;
+  color: #111827;
+  line-height: 1.3;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+}
+
+.admin-matrix-group {
+  font-weight: 700;
+  font-size: 0.75rem;
+}
+
+.admin-matrix-type {
+  font-size: 0.72rem;
+  font-weight: 700;
+  opacity: 0.82;
+}
+
+.admin-matrix-type.is-lab {
+  color: #7c2d12;
+}
+
+.admin-matrix-type.is-theory {
+  color: #1e3a8a;
+}
+
+/* ===== Routine Shift, Conflict & Cleanup Controls ===== */
+.routine-shift-picker {
+  margin-bottom: 1.5rem;
+  padding: 1.15rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.routine-shift-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.routine-shift-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+  gap: 0.65rem;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.routine-shift-option {
+  text-align: left;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-main);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.routine-shift-option:hover {
+  border-color: var(--primary);
+}
+
+.routine-shift-option.selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+}
+
+.routine-moving-from {
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--info-soft);
+  color: var(--info-text);
+  border: 1px solid var(--info-border);
+  font-size: 0.85rem;
+}
+
+.routine-info-banner {
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.routine-conflict-alert {
+  padding: 1rem 1.1rem;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  border: 1px solid var(--danger-border);
+}
+
+.routine-conflict-actions {
+  display: flex;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.65rem;
+}
+
+.routine-suggestion-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.55rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.routine-suggestion-chip {
+  padding: 0.28rem 0.65rem;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-main);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.routine-suggestion-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary-text);
+}
+
+.routine-cleanup-section {
+  padding: 1rem 1.1rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+.routine-cleanup-cluster {
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.routine-cleanup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.routine-cleanup-item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.admin-matrix-meta-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid #1e293b;
+  font-weight: 600;
+  font-size: 0.76rem;
+  color: #111827;
+}
+
+.admin-matrix-meta-left,
+.admin-matrix-meta-right {
+  padding: 0.35rem 0.3rem;
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  word-break: break-word;
+}
+
+.admin-matrix-meta-left {
+  border-right: 1px solid #1e293b;
 }

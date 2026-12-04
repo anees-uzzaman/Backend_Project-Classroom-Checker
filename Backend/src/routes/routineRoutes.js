@@ -5,6 +5,14 @@ const RoutineRequest = require('../../models/RoutineRequest');
 const RoomDetail = require('../../models/RoomDetail');
 const { authenticateToken, requireTeacher, requireAdmin } = require('../middleware/auth');
 const { parseRoutineFromExcel } = require('../utils/routineParser');
+const {
+  normalizeRoomKey,
+  normalizeSectionName,
+  canonicalSectionByType,
+  sectionsOverlap,
+  findSlotConflict,
+  auditRoutineEntries
+} = require('../utils/routineConflicts');
 
 const router = express.Router();
 const upload = multer({
@@ -191,26 +199,74 @@ router.post('/batch-update', authenticateToken, requireAdmin, async (req, res) =
   }
 });
 
-async function checkRoutineConflicts({ day, time, section, faculty, room }) {
-  if (!/^(online|tba)$/i.test(room)) {
-    const roomConflict = await Routine.findOne({ day, time, room });
-    if (roomConflict) {
-      return `Room ${room} is already occupied by ${roomConflict.course} (Section ${roomConflict.section}) on ${day} at ${time}.`;
+function resolveTargetSlots(time, times) {
+  const raw = Array.isArray(times) && times.length > 0 ? times : [time];
+  return Array.from(new Set(raw.map((s) => String(s || '').trim()).filter(Boolean)));
+}
+
+async function upsertSingleRoomDetail({ room, capacity, hasAC, hasProjector, isLab }) {
+  if (capacity === undefined || /^(online|tba)$/i.test(room)) return null;
+  const roomDoc = await RoomDetail.findOneAndUpdate(
+    { room },
+    {
+      room,
+      capacity: Number(capacity) || 40,
+      ac: hasAC !== undefined ? Boolean(hasAC) : true,
+      projector: hasProjector !== undefined ? Boolean(hasProjector) : true,
+      lab: Boolean(isLab)
+    },
+    { upsert: true, new: true }
+  );
+  return {
+    room: roomDoc.room,
+    details: {
+      capacity: roomDoc.capacity,
+      ac: roomDoc.ac,
+      projector: roomDoc.projector,
+      lab: roomDoc.lab
+    }
+  };
+}
+
+async function checkMultiSlotConflicts({ day, slots, section, faculty, room, excludeIds = [] }) {
+  const slotEntries = await Routine.find({ day, time: { $in: slots } });
+  for (const slotTime of slots) {
+    const conflict = findSlotConflict(slotEntries, {
+      day,
+      time: slotTime,
+      section,
+      faculty,
+      room,
+      excludeIds
+    });
+    if (conflict) return conflict;
+  }
+  return null;
+}
+
+async function checkPendingRequestOverlap({ day, slots, section, room }) {
+  const pendingList = await RoutineRequest.find({ status: 'Pending', day });
+  const targetRoomKey = normalizeRoomKey(room);
+  const isPhysicalRoom = !/^(online|tba)$/i.test(room);
+
+  for (const pending of pendingList) {
+    const pendingSlots =
+      Array.isArray(pending.targetSlots) && pending.targetSlots.length > 0
+        ? pending.targetSlots
+        : [pending.time];
+    const sharesTime = slots.some((s) => pendingSlots.includes(s));
+    if (!sharesTime) continue;
+
+    const sameSection = sectionsOverlap(pending.section, section);
+    const sameRoom =
+      isPhysicalRoom &&
+      !/^(online|tba)$/i.test(pending.room || '') &&
+      normalizeRoomKey(pending.room) === targetRoomKey;
+
+    if (sameSection || sameRoom) {
+      return pending;
     }
   }
-
-  const sectionConflict = await Routine.findOne({ day, time, section });
-  if (sectionConflict) {
-    return `Section ${section} already has ${sectionConflict.course} scheduled on ${day} at ${time}.`;
-  }
-
-  if (!/^(tba|extra)$/i.test(faculty)) {
-    const facultyConflict = await Routine.findOne({ day, time, faculty });
-    if (facultyConflict) {
-      return `Faculty ${faculty} is already teaching ${facultyConflict.course} (Section ${facultyConflict.section}) on ${day} at ${time}.`;
-    }
-  }
-
   return null;
 }
 
@@ -225,53 +281,121 @@ router.get('/requests', authenticateToken, requireTeacher, async (req, res) => {
   }
 });
 
-// POST /api/routine/requests - Teacher submits a routine change for admin approval
+// POST /api/routine/requests - Teacher submits a routine add, shift, or replace request for admin approval
 router.post('/requests', authenticateToken, requireTeacher, async (req, res) => {
   try {
-    const { day, section, time, course, faculty, facultyName, room, capacity, hasAC, hasProjector, isLab, note } = req.body;
+    const {
+      day,
+      section,
+      time,
+      times,
+      course,
+      faculty,
+      facultyName,
+      room,
+      capacity,
+      hasAC,
+      hasProjector,
+      isLab,
+      note,
+      requestType = 'add',
+      sourceRoutineIds = [],
+      conflictSummary = ''
+    } = req.body;
 
-    if (!day || !section || !time || !course || !faculty || !room) {
+    const slots = resolveTargetSlots(time, times);
+    if (!day || !section || slots.length === 0 || !course || !faculty || !room) {
       return res.status(400).json({ message: 'All routine fields are required.' });
     }
 
+    const cleanType = ['add', 'shift', 'replace'].includes(requestType) ? requestType : 'add';
     const cleanDay = day.trim();
-    const cleanSection = section.trim().toUpperCase();
-    const cleanTime = time.trim();
+    const cleanIsLab = Boolean(isLab);
+    const cleanSection = canonicalSectionByType(section, cleanIsLab);
     const cleanCourse = course.trim().toUpperCase();
     const cleanFaculty = faculty.trim().toUpperCase();
     const cleanRoom = room.trim();
 
-    const conflictMsg = await checkRoutineConflicts({
-      day: cleanDay,
-      time: cleanTime,
-      section: cleanSection,
-      faculty: cleanFaculty,
-      room: cleanRoom
-    });
-    if (conflictMsg) {
-      return res.status(409).json({ message: conflictMsg });
+    if (req.user.designation === 'Teacher') {
+      const userCode = String(req.user.facultyCode || '').trim().toUpperCase();
+      if (!userCode) {
+        return res.status(400).json({
+          message: 'Please set your Faculty Code in Dashboard or Profile before submitting routine requests.'
+        });
+      }
+      if (cleanFaculty !== userCode) {
+        return res.status(403).json({
+          message: `Teachers can only submit requests using their own faculty initials (${userCode}).`
+        });
+      }
     }
 
-    // Prevent duplicate pending request for same slot & room/section
-    const pendingDup = await RoutineRequest.findOne({
-      status: 'Pending',
+    const cleanSourceIds = Array.isArray(sourceRoutineIds) ? sourceRoutineIds.filter(Boolean) : [];
+    let resolvedConflictSummary = String(conflictSummary || '').trim();
+
+    if (cleanType === 'shift' || cleanType === 'replace') {
+      if (cleanSourceIds.length === 0) {
+        return res.status(400).json({
+          message: `Please select the existing class entry to ${cleanType}.`
+        });
+      }
+      const sourceDocs = await Routine.find({ _id: { $in: cleanSourceIds } });
+      if (sourceDocs.length !== cleanSourceIds.length) {
+        return res.status(404).json({
+          message: 'One or more selected source classes could not be found. Please refresh and try again.'
+        });
+      }
+      if (cleanType === 'shift' && req.user.designation === 'Teacher') {
+        const userCode = String(req.user.facultyCode || '').trim().toUpperCase();
+        const foreign = sourceDocs.find((d) => String(d.faculty || '').trim().toUpperCase() !== userCode);
+        if (foreign) {
+          return res.status(403).json({
+            message: `You can only shift your own classes (${userCode}), not ${foreign.course} (${foreign.faculty}).`
+          });
+        }
+      }
+      if (!resolvedConflictSummary) {
+        resolvedConflictSummary = sourceDocs
+          .map((d) => `${d.course} (${d.section} • ${d.faculty} • ${d.day} ${d.time} • Rm ${d.room})`)
+          .join(' + ');
+      }
+    }
+
+    const conflict = await checkMultiSlotConflicts({
       day: cleanDay,
-      time: cleanTime,
-      $or: [
-        { section: cleanSection },
-        ...(!/^(online|tba)$/i.test(cleanRoom) ? [{ room: cleanRoom }] : [])
-      ]
+      slots,
+      section: cleanSection,
+      faculty: cleanFaculty,
+      room: cleanRoom,
+      excludeIds: cleanType === 'add' ? [] : cleanSourceIds
+    });
+    if (conflict) {
+      return res.status(409).json({
+        message: conflict.message,
+        conflict: {
+          type: conflict.type,
+          conflictingEntry: conflict.conflictingEntry
+        }
+      });
+    }
+
+    const pendingDup = await checkPendingRequestOverlap({
+      day: cleanDay,
+      slots,
+      section: cleanSection,
+      room: cleanRoom
     });
     if (pendingDup) {
       return res.status(409).json({
-        message: `A pending request already exists for ${cleanDay} at ${cleanTime} (Section ${pendingDup.section}, Room ${pendingDup.room}).`
+        message: `A pending request already exists for ${cleanDay} at ${pendingDup.time} (Section ${pendingDup.section}, Room ${pendingDup.room}).`
       });
     }
 
     const newRequest = new RoutineRequest({
       day: cleanDay,
       section: cleanSection,
-      time: cleanTime,
+      time: slots.join(' & '),
+      targetSlots: slots,
       course: cleanCourse,
       faculty: cleanFaculty,
       facultyName: facultyName ? facultyName.trim() : '',
@@ -279,8 +403,11 @@ router.post('/requests', authenticateToken, requireTeacher, async (req, res) => 
       capacity: capacity ? Number(capacity) : 40,
       hasAC: hasAC !== undefined ? Boolean(hasAC) : true,
       hasProjector: hasProjector !== undefined ? Boolean(hasProjector) : true,
-      isLab: Boolean(isLab),
+      isLab: cleanIsLab,
       note: note ? String(note).trim() : '',
+      requestType: cleanType,
+      sourceRoutineIds: cleanSourceIds,
+      conflictSummary: resolvedConflictSummary,
       requestedBy: req.user.userId,
       requestedByName: req.user.name || req.user.userId,
       status: 'Pending'
@@ -296,7 +423,7 @@ router.post('/requests', authenticateToken, requireTeacher, async (req, res) => 
   }
 });
 
-// POST /api/routine/requests/:id/approve - Admin approves submission and adds to master routine
+// POST /api/routine/requests/:id/approve - Admin approves submission and applies add/shift/replace
 router.post('/requests/:id/approve', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const requestDoc = await RoutineRequest.findById(req.params.id);
@@ -307,53 +434,60 @@ router.post('/requests/:id/approve', authenticateToken, requireAdmin, async (req
       return res.status(400).json({ message: `This request has already been ${requestDoc.status.toLowerCase()}.` });
     }
 
-    const conflictMsg = await checkRoutineConflicts({
-      day: requestDoc.day,
-      time: requestDoc.time,
-      section: requestDoc.section,
-      faculty: requestDoc.faculty,
-      room: requestDoc.room
-    });
-    if (conflictMsg) {
-      return res.status(409).json({ message: `Cannot approve due to schedule conflict: ${conflictMsg}` });
+    const slots =
+      Array.isArray(requestDoc.targetSlots) && requestDoc.targetSlots.length > 0
+        ? requestDoc.targetSlots
+        : [requestDoc.time];
+    const sourceIds = Array.isArray(requestDoc.sourceRoutineIds) ? requestDoc.sourceRoutineIds : [];
+    const reqType = requestDoc.requestType || 'add';
+
+    if ((reqType === 'shift' || reqType === 'replace') && sourceIds.length > 0) {
+      const existingSources = await Routine.find({ _id: { $in: sourceIds } });
+      if (existingSources.length === 0) {
+        return res.status(409).json({
+          message: 'The original class entries targeted by this shift/replace request no longer exist.'
+        });
+      }
     }
 
-    const newEntry = new Routine({
+    const conflict = await checkMultiSlotConflicts({
+      day: requestDoc.day,
+      slots,
+      section: requestDoc.section,
+      faculty: requestDoc.faculty,
+      room: requestDoc.room,
+      excludeIds: reqType === 'add' ? [] : sourceIds
+    });
+    if (conflict) {
+      return res.status(409).json({ message: `Cannot approve due to schedule conflict: ${conflict.message}` });
+    }
+
+    let removedIds = [];
+    if ((reqType === 'shift' || reqType === 'replace') && sourceIds.length > 0) {
+      await Routine.deleteMany({ _id: { $in: sourceIds } });
+      removedIds = sourceIds.map((id) => String(id));
+    }
+
+    const docsToInsert = slots.map((slotTime) => ({
       day: requestDoc.day,
       section: requestDoc.section,
-      time: requestDoc.time,
+      time: slotTime,
       course: requestDoc.course,
       faculty: requestDoc.faculty,
       facultyName: requestDoc.facultyName || '',
       room: requestDoc.room,
       isLab: Boolean(requestDoc.isLab)
+    }));
+
+    const addedEntries = await Routine.insertMany(docsToInsert);
+
+    const updatedRoomDetails = await upsertSingleRoomDetail({
+      room: requestDoc.room,
+      capacity: requestDoc.capacity || 40,
+      hasAC: requestDoc.hasAC,
+      hasProjector: requestDoc.hasProjector,
+      isLab: requestDoc.isLab
     });
-
-    await newEntry.save();
-
-    let updatedRoomDetails = null;
-    if (!/^(online|tba)$/i.test(requestDoc.room)) {
-      const roomDoc = await RoomDetail.findOneAndUpdate(
-        { room: requestDoc.room },
-        {
-          room: requestDoc.room,
-          capacity: Number(requestDoc.capacity) || 40,
-          ac: Boolean(requestDoc.hasAC),
-          projector: Boolean(requestDoc.hasProjector),
-          lab: Boolean(requestDoc.isLab)
-        },
-        { upsert: true, new: true }
-      );
-      updatedRoomDetails = {
-        room: roomDoc.room,
-        details: {
-          capacity: roomDoc.capacity,
-          ac: roomDoc.ac,
-          projector: roomDoc.projector,
-          lab: roomDoc.lab
-        }
-      };
-    }
 
     requestDoc.status = 'Approved';
     requestDoc.reviewedBy = req.user.userId;
@@ -362,9 +496,11 @@ router.post('/requests/:id/approve', authenticateToken, requireAdmin, async (req
     await requestDoc.save();
 
     res.status(200).json({
-      message: `Approved ${requestDoc.course} (${requestDoc.day} ${requestDoc.time}) and added to master routine.`,
+      message: `Approved ${requestDoc.course} (${requestDoc.day} ${requestDoc.time}) and updated master routine.`,
       request: requestDoc,
-      routineEntry: newEntry,
+      routineEntry: addedEntries[0],
+      addedEntries,
+      removedIds,
       updatedRoomDetails
     });
   } catch (error) {
@@ -398,68 +534,186 @@ router.post('/requests/:id/reject', authenticateToken, requireAdmin, async (req,
   }
 });
 
-// POST /api/routine - Direct single routine entry addition (ONLY Admin)
-router.post('/', authenticateToken, requireAdmin, async (req, res) => {
+// PUT /api/routine/shift - Direct shift/replace of existing routine entry/entries (ONLY Admin)
+router.put('/shift', authenticateToken, requireAdmin, async (req, res) => {
   try {
-    const { day, section, time, course, faculty, facultyName, room, capacity, hasAC, hasProjector, isLab } = req.body;
+    const {
+      sourceRoutineIds = [],
+      day,
+      section,
+      time,
+      times,
+      course,
+      faculty,
+      facultyName,
+      room,
+      capacity,
+      hasAC,
+      hasProjector,
+      isLab
+    } = req.body;
 
-    if (!day || !section || !time || !course || !faculty || !room) {
-      return res.status(400).json({ message: 'All routine fields are required.' });
+    const cleanSourceIds = Array.isArray(sourceRoutineIds) ? sourceRoutineIds.filter(Boolean) : [];
+    const slots = resolveTargetSlots(time, times);
+
+    if (cleanSourceIds.length === 0 || !day || !section || slots.length === 0 || !course || !faculty || !room) {
+      return res.status(400).json({ message: 'Source entry IDs and all target routine fields are required.' });
+    }
+
+    const existingSources = await Routine.find({ _id: { $in: cleanSourceIds } });
+    if (existingSources.length !== cleanSourceIds.length) {
+      return res.status(404).json({ message: 'One or more source routine entries were not found.' });
     }
 
     const cleanDay = day.trim();
-    const cleanSection = section.trim().toUpperCase();
-    const cleanTime = time.trim();
+    const cleanIsLab = Boolean(isLab);
+    const cleanSection = canonicalSectionByType(section, cleanIsLab);
     const cleanCourse = course.trim().toUpperCase();
     const cleanFaculty = faculty.trim().toUpperCase();
     const cleanRoom = room.trim();
 
-    const conflictMsg = await checkRoutineConflicts({
+    const conflict = await checkMultiSlotConflicts({
       day: cleanDay,
-      time: cleanTime,
+      slots,
+      section: cleanSection,
+      faculty: cleanFaculty,
+      room: cleanRoom,
+      excludeIds: cleanSourceIds
+    });
+    if (conflict) {
+      return res.status(409).json({
+        message: conflict.message,
+        conflict: {
+          type: conflict.type,
+          conflictingEntry: conflict.conflictingEntry
+        }
+      });
+    }
+
+    await Routine.deleteMany({ _id: { $in: cleanSourceIds } });
+
+    const docsToInsert = slots.map((slotTime) => ({
+      day: cleanDay,
+      section: cleanSection,
+      time: slotTime,
+      course: cleanCourse,
+      faculty: cleanFaculty,
+      facultyName: facultyName ? facultyName.trim() : existingSources[0].facultyName || '',
+      room: cleanRoom,
+      isLab: cleanIsLab
+    }));
+
+    const addedEntries = await Routine.insertMany(docsToInsert);
+    const updatedRoom = await upsertSingleRoomDetail({ room: cleanRoom, capacity, hasAC, hasProjector, isLab: cleanIsLab });
+
+    res.status(200).json({
+      message: `Shifted ${cleanCourse} cleanly to ${cleanDay} (${slots.join(' & ')}).`,
+      removedIds: cleanSourceIds.map((id) => String(id)),
+      addedEntries,
+      roomDetails: updatedRoom ? updatedRoom.details : null,
+      updatedRoomDetails: updatedRoom
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error shifting routine entry.' });
+  }
+});
+
+// GET /api/routine/audit - Admin inspects duplicates, slot collisions, and shifted-class clusters
+router.get('/audit', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const allEntries = await Routine.find().sort({ day: 1, time: 1, section: 1 });
+    const audit = auditRoutineEntries(allEntries);
+    res.status(200).json({
+      totalEntries: allEntries.length,
+      ...audit
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error auditing routine.' });
+  }
+});
+
+// POST /api/routine/cleanup - Admin removes selected duplicate/stale routine entries
+router.post('/cleanup', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const { deleteIds = [], removeExactDuplicates = false } = req.body || {};
+    let targetIds = Array.isArray(deleteIds) ? deleteIds.filter(Boolean).map((id) => String(id)) : [];
+
+    if (removeExactDuplicates) {
+      const allEntries = await Routine.find().sort({ createdAt: 1 });
+      const audit = auditRoutineEntries(allEntries);
+      const dupIds = audit.exactDuplicates.map((d) => String(d.duplicate._id)).filter(Boolean);
+      targetIds = Array.from(new Set([...targetIds, ...dupIds]));
+    }
+
+    if (targetIds.length === 0) {
+      return res.status(200).json({ message: 'No duplicate entries selected for removal.', deletedCount: 0, deletedIds: [] });
+    }
+
+    const result = await Routine.deleteMany({ _id: { $in: targetIds } });
+    res.status(200).json({
+      message: `Cleanup removed ${result.deletedCount} routine ${result.deletedCount === 1 ? 'entry' : 'entries'}.`,
+      deletedCount: result.deletedCount,
+      deletedIds: targetIds
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error during routine cleanup.' });
+  }
+});
+
+// POST /api/routine - Direct single or paired-slot routine entry addition (ONLY Admin)
+router.post('/', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const { day, section, time, times, course, faculty, facultyName, room, capacity, hasAC, hasProjector, isLab } = req.body;
+    const slots = resolveTargetSlots(time, times);
+
+    if (!day || !section || slots.length === 0 || !course || !faculty || !room) {
+      return res.status(400).json({ message: 'All routine fields are required.' });
+    }
+
+    const cleanDay = day.trim();
+    const cleanIsLab = Boolean(isLab);
+    const cleanSection = canonicalSectionByType(section, cleanIsLab);
+    const cleanCourse = course.trim().toUpperCase();
+    const cleanFaculty = faculty.trim().toUpperCase();
+    const cleanRoom = room.trim();
+
+    const conflict = await checkMultiSlotConflicts({
+      day: cleanDay,
+      slots,
       section: cleanSection,
       faculty: cleanFaculty,
       room: cleanRoom
     });
-    if (conflictMsg) {
-      return res.status(409).json({ message: conflictMsg });
+    if (conflict) {
+      return res.status(409).json({
+        message: conflict.message,
+        conflict: {
+          type: conflict.type,
+          conflictingEntry: conflict.conflictingEntry
+        }
+      });
     }
 
-    const newEntry = new Routine({
+    const docsToInsert = slots.map((slotTime) => ({
       day: cleanDay,
       section: cleanSection,
-      time: cleanTime,
+      time: slotTime,
       course: cleanCourse,
       faculty: cleanFaculty,
       facultyName: facultyName ? facultyName.trim() : '',
       room: cleanRoom,
-      isLab: Boolean(isLab)
+      isLab: cleanIsLab
+    }));
+
+    const addedEntries = await Routine.insertMany(docsToInsert);
+    const updatedRoom = await upsertSingleRoomDetail({ room: cleanRoom, capacity, hasAC, hasProjector, isLab: cleanIsLab });
+
+    res.status(201).json({
+      routineEntry: addedEntries[0],
+      addedEntries,
+      roomDetails: updatedRoom ? updatedRoom.details : null,
+      updatedRoomDetails: updatedRoom
     });
-
-    await newEntry.save();
-
-    let updatedRoomDetails = null;
-    if (capacity !== undefined && !/^(online|tba)$/i.test(cleanRoom)) {
-      const roomDoc = await RoomDetail.findOneAndUpdate(
-        { room: cleanRoom },
-        {
-          room: cleanRoom,
-          capacity: Number(capacity) || 30,
-          ac: Boolean(hasAC),
-          projector: Boolean(hasProjector),
-          lab: Boolean(isLab)
-        },
-        { upsert: true, new: true }
-      );
-      updatedRoomDetails = {
-        capacity: roomDoc.capacity,
-        ac: roomDoc.ac,
-        projector: roomDoc.projector,
-        lab: roomDoc.lab
-      };
-    }
-
-    res.status(201).json({ routineEntry: newEntry, roomDetails: updatedRoomDetails });
   } catch (error) {
     res.status(500).json({ message: 'Server error adding routine entry.' });
   }

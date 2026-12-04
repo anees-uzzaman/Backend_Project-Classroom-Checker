@@ -11,6 +11,7 @@ import {
 } from './routineParser';
 import Toast from './Toast';
 import DayRoutineGrid from './DayRoutineGrid';
+import AdminRoutineMatrix from './AdminRoutineMatrix';
 
 export default function Dashboard({
   user,
@@ -73,9 +74,11 @@ export default function Dashboard({
       if (!userFaculty) return [];
       filtered = routine.filter(r => r.faculty && r.faculty.trim().toUpperCase() === userFaculty);
     } else {
-      // Admin: View selected section or faculty
+      // Admin: View selected section (or all sections) or faculty
       if (adminViewMode === 'section') {
-        filtered = routine.filter(r => matchesStudentSection(r.section, adminSection));
+        filtered = adminSection === 'ALL'
+          ? routine
+          : routine.filter(r => matchesStudentSection(r.section, adminSection));
       } else {
         filtered = routine.filter(r => r.faculty && r.faculty.trim().toUpperCase() === adminFaculty.toUpperCase());
       }
@@ -84,9 +87,14 @@ export default function Dashboard({
     return sortRoutineEntries(filtered);
   }, [routine, isStudent, isTeacher, userSection, userFaculty, adminSection, adminFaculty, adminViewMode]);
 
-  // Admin distinct lists
+  // Admin distinct base section & faculty lists
   const distinctSections = useMemo(() => {
-    return Array.from(new Set(routine.map(r => r.section).filter(Boolean))).sort();
+    const baseSections = routine
+      .map(r => (r.section ? r.section.split('-')[0].trim().toUpperCase() : ''))
+      .filter(Boolean);
+    return Array.from(new Set(baseSections)).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
   }, [routine]);
 
   const distinctFaculties = useMemo(() => {
@@ -294,7 +302,7 @@ export default function Dashboard({
                   <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700 }}>
                     {isStudent && (userSection ? `Class Routine — Section ${userSection}` : 'Class Routine')}
                     {isTeacher && (userFaculty ? `Teaching Schedule — Faculty ${userFaculty}` : 'Teaching Schedule')}
-                    {isAdmin && `Schedule Explorer (${adminViewMode === 'section' ? `Section ${adminSection}` : `Faculty ${adminFaculty}`})`}
+                    {isAdmin && `Schedule Explorer (${adminViewMode === 'section' ? (adminSection === 'ALL' ? 'All Sections' : `Section ${adminSection}`) : `Faculty ${adminFaculty}`})`}
                   </h3>
                   <p style={{ margin: '0.15rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
                     {isStudent && userSection && `Daily timetable for Section ${userSection}`}
@@ -337,6 +345,7 @@ export default function Dashboard({
                         onChange={(e) => setAdminSection(e.target.value)}
                         style={{ width: 'auto', minHeight: '38px', fontSize: '0.85rem', fontWeight: 600 }}
                       >
+                        <option value="ALL">All Sections</option>
                         {distinctSections.map(s => <option key={s} value={s}>Sec {s}</option>)}
                       </select>
                     ) : (
@@ -421,11 +430,18 @@ export default function Dashboard({
                     </p>
                   </div>
                 </div>
+              ) : isAdmin ? (
+                <AdminRoutineMatrix
+                  entries={userRoutine}
+                  sections={adminViewMode === 'section' && adminSection === 'ALL' ? distinctSections : null}
+                  isFacultyView={adminViewMode === 'faculty'}
+                  matchesSectionFn={matchesStudentSection}
+                />
               ) : (
                 <DayRoutineGrid
                   entries={userRoutine}
                   isTeacher={isTeacher}
-                  isAdmin={isAdmin}
+                  isAdmin={false}
                   days={ACADEMIC_DAYS}
                   showOffDays={true}
                 />

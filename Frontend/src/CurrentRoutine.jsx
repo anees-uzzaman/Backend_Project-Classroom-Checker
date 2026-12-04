@@ -1,11 +1,11 @@
 import { useState, useMemo } from 'react';
 import { IconCalendar } from './icons';
-import { ACADEMIC_DAYS, matchesStudentSection, sortRoutineEntries } from './routineParser';
+import { ACADEMIC_DAYS, TIME_SLOTS, matchesStudentSection, sortRoutineEntries, normalizeRoomKey } from './routineParser';
 import { routineAPI } from './api';
 import Toast from './Toast';
 import DayRoutineGrid from './DayRoutineGrid';
 
-export default function CurrentRoutine({ routine, setRoutine, user }) {
+export default function CurrentRoutine({ routine, setRoutine, user, onShiftClass }) {
   const isTeacher = user && user.designation === 'Teacher';
   const isAdmin = user && user.designation === 'Admin';
   const isStudent = !isTeacher && !isAdmin;
@@ -18,6 +18,28 @@ export default function CurrentRoutine({ routine, setRoutine, user }) {
   const [toast, setToast] = useState(null);
 
   const days = ACADEMIC_DAYS;
+
+  const handleShiftTrigger = (entry) => {
+    if (!onShiftClass || !entry) return;
+    // If there is an adjacent slot for the exact same course/section/faculty/room on the same day, bundle both lab slots
+    const slotIdx = TIME_SLOTS.indexOf(entry.time);
+    const companionSlots = new Set([entry.time]);
+    if (slotIdx !== -1) {
+      if (slotIdx + 1 < TIME_SLOTS.length) companionSlots.add(TIME_SLOTS[slotIdx + 1]);
+      if (slotIdx - 1 >= 0) companionSlots.add(TIME_SLOTS[slotIdx - 1]);
+    }
+    const related = routine.filter(
+      (r) =>
+        r._id &&
+        r.day === entry.day &&
+        companionSlots.has(r.time) &&
+        String(r.course || '').toUpperCase() === String(entry.course || '').toUpperCase() &&
+        String(r.section || '').toUpperCase() === String(entry.section || '').toUpperCase() &&
+        String(r.faculty || '').toUpperCase() === String(entry.faculty || '').toUpperCase() &&
+        normalizeRoomKey(r.room) === normalizeRoomKey(entry.room)
+    );
+    onShiftClass(related.length > 0 ? sortRoutineEntries(related) : [entry]);
+  };
 
   const handleDeleteEntry = async (entry) => {
     if (!entry._id) return;
@@ -248,13 +270,24 @@ export default function CurrentRoutine({ routine, setRoutine, user }) {
                         {isAdmin && (
                           <td style={{ textAlign: 'right' }}>
                             {entry._id && (
-                              <button
-                                type="button"
-                                className="cancel-btn small-btn"
-                                onClick={() => handleDeleteEntry(entry)}
-                              >
-                                Remove
-                              </button>
+                              <div style={{ display: 'inline-flex', gap: '0.4rem', justifyContent: 'flex-end' }}>
+                                {onShiftClass && (
+                                  <button
+                                    type="button"
+                                    className="secondary-btn small-btn"
+                                    onClick={() => handleShiftTrigger(entry)}
+                                  >
+                                    Shift
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="cancel-btn small-btn"
+                                  onClick={() => handleDeleteEntry(entry)}
+                                >
+                                  Remove
+                                </button>
+                              </div>
                             )}
                           </td>
                         )}
