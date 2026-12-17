@@ -48,6 +48,8 @@ export default function Dashboard({
   // Room Checker state
   const [day, setDay] = useState('Saturday');
   const [time, setTime] = useState('8.30 AM - 9.50 AM');
+  const [bookingType, setBookingType] = useState('temporary'); // 'temporary' | 'advance'
+  const [bookingDate, setBookingDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [capacity, setCapacity] = useState(30);
   const [needsAC, setNeedsAC] = useState(false);
   const [needsProjector, setNeedsProjector] = useState(false);
@@ -139,17 +141,74 @@ export default function Dashboard({
     }
   };
 
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const maxAdvanceDateStr = (() => {
+    const dt = new Date();
+    dt.setUTCDate(dt.getUTCDate() + 14);
+    return dt.toISOString().slice(0, 10);
+  })();
+
+  const weekdayFromDate = (dateStr) => {
+    const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return day;
+    const names = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    return names[dt.getUTCDay()];
+  };
+
+  const isBookingActive = (b) => {
+    if (!b) return false;
+    if (b.bookingType === 'advance') {
+      return !b.bookingDate || b.bookingDate >= todayStr;
+    }
+    if (b.expiresAt) {
+      return new Date(b.expiresAt).getTime() > Date.now();
+    }
+    return true;
+  };
+
+  const formatExpiryLabel = (b) => {
+    if (b.bookingType === 'advance') {
+      return `Advance (${b.bookingDate || b.day}) • No 8h expiry`;
+    }
+    if (!b.expiresAt) return 'Temporary (8h)';
+    const diffMs = new Date(b.expiresAt).getTime() - Date.now();
+    if (diffMs <= 0) return 'Expired';
+    const hrs = Math.floor(diffMs / (60 * 60 * 1000));
+    const mins = Math.floor((diffMs % (60 * 60 * 1000)) / (60 * 1000));
+    return `Temporary • ${hrs}h ${mins}m left`;
+  };
+
   // Room checker handlers
   const handleSearch = () => {
+    const effectiveDay = bookingType === 'advance' ? weekdayFromDate(bookingDate) : day;
+    if (bookingType === 'advance') {
+      if (!bookingDate || bookingDate < todayStr || bookingDate > maxAdvanceDateStr) {
+        showToast('Please select a date within the next 2 weeks (14 days).', 'error');
+        return;
+      }
+      setDay(effectiveDay);
+    }
+
     const occupiedKeys = new Set(
       routine
-        .filter(item => item.day === day && item.time === time)
+        .filter(item => item.day === effectiveDay && item.time === time)
         .map(item => normalizeRoomKey(item.room))
     );
 
     const bookedKeys = new Set(
       (globalBookings || [])
-        .filter(b => b.day === day && b.time === time)
+        .filter(b => {
+          if (!isBookingActive(b) || b.day !== effectiveDay || b.time !== time) return false;
+          const bType = b.bookingType || 'temporary';
+          if (bookingType === 'temporary') {
+            return bType === 'temporary' || (bType === 'advance' && b.bookingDate === todayStr);
+          }
+          return (
+            (bType === 'advance' && b.bookingDate === bookingDate) ||
+            (bType === 'temporary' && bookingDate === todayStr)
+          );
+        })
         .map(b => normalizeRoomKey(b.room))
     );
 
@@ -183,11 +242,14 @@ export default function Dashboard({
   const handleBookingConfirm = async () => {
     if (!bookingRoom) return;
 
-    const bookingId = `${bookingRoom}-${day}-${time}-${user.username}-${Date.now()}`;
+    const effectiveDay = bookingType === 'advance' ? weekdayFromDate(bookingDate) : day;
+    const bookingId = `${bookingRoom}-${effectiveDay}-${time}-${user.username}-${Date.now()}`;
     const newBooking = {
       room: bookingRoom,
-      day,
+      day: effectiveDay,
       time,
+      bookingType,
+      bookingDate: bookingType === 'advance' ? bookingDate : null,
       user: user.username,
       name: user.name || user.username,
       designation: user.designation,
@@ -243,7 +305,16 @@ export default function Dashboard({
               <IconRoom />
             </div>
             <h3 id="booking-modal-title">Confirm Booking</h3>
-            <p>Book <strong>Room {bookingRoom}</strong> on <strong>{day}</strong> at <strong>{time}</strong>?</p>
+            <p>
+              Book <strong>Room {bookingRoom}</strong> on{' '}
+              <strong>{bookingType === 'advance' ? `${weekdayFromDate(bookingDate)} (${bookingDate})` : day}</strong> at{' '}
+              <strong>{time}</strong>?
+            </p>
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginTop: '-0.25rem' }}>
+              {bookingType === 'advance'
+                ? 'Advance Booking: Valid for your scheduled future date (8-hour expiry removed).'
+                : 'Temporary Booking: Valid for 8 hours, then automatically released.'}
+            </p>
             <div className="modal-actions">
               <button type="button" className="secondary-btn" onClick={() => setBookingRoom(null)}>Cancel</button>
               <button type="button" className="primary-btn" onClick={handleBookingConfirm}>Confirm Booking</button>
@@ -466,13 +537,51 @@ export default function Dashboard({
           
           <div className="filter-grid">
             <div className="form-group">
-              <label htmlFor="day">Day</label>
-              <select id="day" value={day} onChange={(e) => setDay(e.target.value)}>
-                {ACADEMIC_DAYS.map(d => (
-                  <option key={d} value={d}>{d}</option>
-                ))}
+              <label htmlFor="bookingType">Booking Type</label>
+              <select
+                id="bookingType"
+                value={bookingType}
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  setBookingType(nextType);
+                  setAvailableRooms(null);
+                  if (nextType === 'advance' && bookingDate) {
+                    setDay(weekdayFromDate(bookingDate));
+                  }
+                }}
+              >
+                <option value="temporary">Temporary (Valid 8 hours)</option>
+                <option value="advance">Advance (Up to 2 weeks ahead)</option>
               </select>
             </div>
+
+            {bookingType === 'advance' ? (
+              <div className="form-group">
+                <label htmlFor="bookingDate">Target Date (Max 14 days)</label>
+                <input
+                  id="bookingDate"
+                  type="date"
+                  min={todayStr}
+                  max={maxAdvanceDateStr}
+                  value={bookingDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setBookingDate(val);
+                    setDay(weekdayFromDate(val));
+                    setAvailableRooms(null);
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="form-group">
+                <label htmlFor="day">Day</label>
+                <select id="day" value={day} onChange={(e) => setDay(e.target.value)}>
+                  {ACADEMIC_DAYS.map(d => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="form-group">
               <label htmlFor="time">Time Slot</label>
@@ -563,7 +672,7 @@ export default function Dashboard({
               <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>Recent room reservations across campus</p>
             </div>
           </div>
-          {globalBookings.length === 0 ? (
+          {globalBookings.filter(isBookingActive).length === 0 ? (
             <div className="empty-state">
               <div className="empty-state-icon"><IconCalendar /></div>
               <h4>No bookings yet</h4>
@@ -571,22 +680,22 @@ export default function Dashboard({
             </div>
           ) : (
             <div className="booking-list">
-              {globalBookings.map((b, i) => {
+              {globalBookings.filter(isBookingActive).map((b, i) => {
                 const isCurrentUser = b.user === user.username;
                 return (
-                  <div key={i} className={`booking-item ${isCurrentUser ? 'booking-item-mine' : ''}`}>
+                  <div key={b.id || i} className={`booking-item ${isCurrentUser ? 'booking-item-mine' : ''}`}>
                     <div className="booking-info">
                       <div className="booking-icon"><IconCalendar /></div>
                       <div className="booking-details">
                         <h4>{b.name} ({b.designation}) booked Room {b.room}</h4>
-                        <p>{b.day} • {b.time}</p>
+                        <p>{b.day} • {b.time} • <span style={{ fontWeight: 600 }}>{formatExpiryLabel(b)}</span></p>
                       </div>
                     </div>
                     {isCurrentUser && <span className="booking-you-badge">You</span>}
                   </div>
                 );
               })}
-              {globalBookings.filter(b => b.user !== user.username).length === 0 && globalBookings.length > 0 && (
+              {globalBookings.filter(b => isBookingActive(b) && b.user !== user.username).length === 0 && globalBookings.filter(isBookingActive).length > 0 && (
                 <div className="empty-state" style={{ padding: '2rem' }}>
                   <p>No bookings from other users yet.</p>
                 </div>

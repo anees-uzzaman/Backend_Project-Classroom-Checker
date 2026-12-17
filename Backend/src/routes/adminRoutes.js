@@ -139,7 +139,9 @@ router.post('/bootstrap', authenticateToken, async (req, res) => {
         username: user.userId,
         name: user.name,
         designation: user.designation,
-        department: user.department
+        department: user.department,
+        section: user.section || '',
+        facultyCode: user.facultyCode || ''
       },
       token
     });

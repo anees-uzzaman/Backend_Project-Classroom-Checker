@@ -15,7 +15,7 @@ export default function Sidebar({ isOpen, setIsOpen, setCurrentPage, currentPage
     : user.username.charAt(0).toUpperCase();
 
   return (
-    <aside className={`sidebar ${isOpen ? 'open' : ''}`} aria-label="Navigation sidebar" aria-hidden={!isOpen}>
+    <aside className={`sidebar ${isOpen ? 'open' : ''}`} aria-label="Navigation sidebar">
       <button type="button" className="close-btn" onClick={() => setIsOpen(false)} aria-label="Close navigation">
         <IconClose />
       </button>

@@ -26,6 +26,26 @@ export default function MyBookings({ bookings, setMyBookings, setGlobalBookings 
     }
   };
 
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const activeBookings = (bookings || []).filter((b) => {
+    if (!b) return false;
+    if (b.bookingType === 'advance') return !b.bookingDate || b.bookingDate >= todayStr;
+    if (b.expiresAt) return new Date(b.expiresAt).getTime() > Date.now();
+    return true;
+  });
+
+  const getValidityBadge = (b) => {
+    if (b.bookingType === 'advance') {
+      return `Advance • ${b.bookingDate || b.day}`;
+    }
+    if (!b.expiresAt) return '8h Temporary';
+    const diffMs = new Date(b.expiresAt).getTime() - Date.now();
+    if (diffMs <= 0) return 'Expired';
+    const hrs = Math.floor(diffMs / (60 * 60 * 1000));
+    const mins = Math.floor((diffMs % (60 * 60 * 1000)) / (60 * 1000));
+    return `8h Temp • ${hrs}h ${mins}m left`;
+  };
+
   return (
     <div className="card-panel">
       {toast && (
@@ -44,7 +64,7 @@ export default function MyBookings({ bookings, setMyBookings, setGlobalBookings 
           <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>Manage your current reservations</p>
         </div>
       </div>
-      {bookings.length === 0 ? (
+      {activeBookings.length === 0 ? (
         <div className="empty-state">
           <div className="empty-state-icon" aria-hidden="true"><IconCalendar /></div>
           <h4>No bookings yet</h4>
@@ -52,7 +72,7 @@ export default function MyBookings({ bookings, setMyBookings, setGlobalBookings 
         </div>
       ) : (
         <div className="bookings-grid">
-          {bookings.map(b => (
+          {activeBookings.map(b => (
             <div key={b.id} className="booking-card">
               <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '1rem', marginBottom: '1rem' }}>
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.9rem', flex: 1, minWidth: 0 }}>
@@ -62,7 +82,7 @@ export default function MyBookings({ bookings, setMyBookings, setGlobalBookings 
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem', flexWrap: 'wrap' }}>
                       <h4 style={{ margin: 0, fontSize: '1rem', color: 'var(--text-main)', fontWeight: 700 }}>Room {b.room}</h4>
-                      <span className="booking-status-badge">Upcoming</span>
+                      <span className="booking-status-badge">{getValidityBadge(b)}</span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                       <span className="inline-meta-item">

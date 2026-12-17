@@ -55,8 +55,8 @@ export default function App() {
         const routineRes = await routineAPI.getRoutines().catch(() => null);
         if (routineRes && Array.isArray(routineRes.routine) && routineRes.routine.length > 0) {
           setRoutine(routineRes.routine);
-        } else {
-          // Seed initial routines in background if backend has no records
+        } else if (getStoredSessionUser()?.designation === 'Admin') {
+          // Seed initial routines in background if Admin logs in with empty database
           routineAPI.seed(initialRoutine, initialRoomDetails).catch(() => {});
         }
 
@@ -86,7 +86,15 @@ export default function App() {
   // Update user's personal bookings when global bookings or user changes
   useEffect(() => {
     if (user) {
-      setMyBookings(globalBookings.filter(b => b.user === user.username || b.user === user.id));
+      const todayStr = new Date().toISOString().slice(0, 10);
+      setMyBookings(
+        globalBookings.filter(b => {
+          const isMine = b.user === user.username || b.user === user.id;
+          if (!isMine) return false;
+          if (b.bookingType === 'advance') return !b.bookingDate || b.bookingDate >= todayStr;
+          return !b.expiresAt || new Date(b.expiresAt).getTime() > Date.now();
+        })
+      );
     } else {
       setMyBookings([]);
     }

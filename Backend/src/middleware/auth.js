@@ -2,6 +2,9 @@ const jwt = require('jsonwebtoken');
 const User = require('../../models/User');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'classroom-checker-secret-key-2026';
+if (!process.env.JWT_SECRET && (process.env.NODE_ENV === 'production' || process.env.VERCEL)) {
+  console.warn('WARNING: JWT_SECRET environment variable is not set in production.');
+}
 
 async function hydrateUserFromDb(decoded) {
   if (!decoded || !decoded.userId) return decoded;

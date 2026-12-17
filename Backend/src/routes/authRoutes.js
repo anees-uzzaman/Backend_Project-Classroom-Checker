@@ -45,6 +45,15 @@ router.post('/signup', async (req, res) => {
       return res.status(400).json({ message: 'All fields are required.' });
     }
 
+    const normalizedRole =
+      String(designation).trim().charAt(0).toUpperCase() +
+      String(designation).trim().slice(1).toLowerCase();
+    if (!['Student', 'Teacher'].includes(normalizedRole)) {
+      return res.status(403).json({
+        message: 'Public signup is restricted to Student or Teacher accounts only.'
+      });
+    }
+
     const existingUser = await User.findOne({ userId: id.trim() });
     if (existingUser) {
       return res.status(400).json({ message: 'An account with this ID already exists' });
@@ -55,7 +64,7 @@ router.post('/signup', async (req, res) => {
     const newUser = new User({
       userId: id.trim(),
       name: name.trim(),
-      designation,
+      designation: normalizedRole,
       department: department.trim(),
       section: section ? section.trim().toUpperCase() : '',
       facultyCode: facultyCode ? facultyCode.trim().toUpperCase() : '',

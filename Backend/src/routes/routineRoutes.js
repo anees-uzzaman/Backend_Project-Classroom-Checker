@@ -751,8 +751,8 @@ router.get('/rooms', async (req, res) => {
   }
 });
 
-// POST /api/routine/seed
-router.post('/seed', async (req, res) => {
+// POST /api/routine/seed (Admin only)
+router.post('/seed', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const { routines, roomDetails } = req.body;
 

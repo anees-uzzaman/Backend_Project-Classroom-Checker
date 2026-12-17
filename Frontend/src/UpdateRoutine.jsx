@@ -583,6 +583,12 @@ export default function UpdateRoutine({
         const removeSet = new Set((res.removedIds || replaceIds).map(String));
         const added = res.addedEntries || [];
         setRoutine((prev) => [...prev.filter((r) => !removeSet.has(String(r._id || ''))), ...added]);
+        if (res.updatedRoomDetails) {
+          setRoomDetails((prev) => ({
+            ...prev,
+            [res.updatedRoomDetails.room]: res.updatedRoomDetails.details
+          }));
+        }
         setToast({
           message: `Replaced conflicting slot(s) with ${payload.course}!`,
           type: 'success',
