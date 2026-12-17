@@ -101,6 +101,35 @@ function findSlotConflict(slotEntries, { day, time, section, faculty, room, excl
 }
 
 /**
+ * Checks whether a lab course for the same overlapping section already exists on another day.
+ */
+function findDuplicateLabConflict(allEntries, { day, course, section, isLab, excludeIds = [] }) {
+  if (!isLab || !course || !section) return null;
+  const excludeSet = new Set((excludeIds || []).map((id) => String(id)));
+  const cleanCourse = String(course || '').trim().toUpperCase();
+  const normSection = normalizeSectionName(section);
+
+  const matches = (allEntries || []).filter((entry) => {
+    if (!entry) return false;
+    if (entry._id && excludeSet.has(String(entry._id))) return false;
+    if (String(entry.course || '').trim().toUpperCase() !== cleanCourse) return false;
+    if (entry.day === day) return false;
+    const entryIsLab = Boolean(entry.isLab || String(entry.section || '').includes('-'));
+    if (!entryIsLab) return false;
+    return sectionsOverlap(entry.section, normSection);
+  });
+
+  if (matches.length === 0) return null;
+  const first = matches[0];
+  return {
+    type: 'duplicate_lab',
+    message: `${cleanCourse} (Lab) for Section ${normSection} is already scheduled on ${first.day} (${first.time}, Room ${first.room}). Shift or replace the existing lab instead of adding a duplicate.`,
+    conflictingEntry: first,
+    conflictingEntries: matches
+  };
+}
+
+/**
  * Audits all routine entries for exact duplicates, slot collisions,
  * and multi-day duplicate lab/course clusters (such as shifted classes left behind).
  */
@@ -215,5 +244,6 @@ module.exports = {
   canonicalSectionByType,
   sectionsOverlap,
   findSlotConflict,
+  findDuplicateLabConflict,
   auditRoutineEntries
 };

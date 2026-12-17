@@ -66,11 +66,12 @@ function buildSelectableClassGroups(routineEntries) {
   return groups;
 }
 
-function findClientSlotConflicts(routineEntries, { day, slots, section, faculty, room, excludeIds = [] }) {
+function findClientSlotConflicts(routineEntries, { day, slots, section, faculty, room, course, isLab, excludeIds = [] }) {
   const excludeSet = new Set((excludeIds || []).map((id) => String(id)));
   const cleanRoom = String(room || '').trim();
   const roomKey = normalizeRoomKey(cleanRoom);
   const cleanFaculty = String(faculty || '').trim().toUpperCase();
+  const cleanCourse = String(course || '').trim().toUpperCase();
   const hits = [];
 
   for (const slotTime of slots) {
@@ -111,6 +112,23 @@ function findClientSlotConflicts(routineEntries, { day, slots, section, faculty,
           conflictingEntry: facHit
         });
       }
+    }
+  }
+
+  if (isLab && cleanCourse && section) {
+    const dupLabs = (routineEntries || []).filter((r) => {
+      if (!r || excludeSet.has(String(r._id || ''))) return false;
+      if (String(r.course || '').trim().toUpperCase() !== cleanCourse) return false;
+      if (r.day === day) return false;
+      const entryIsLab = Boolean(r.isLab || String(r.section || '').includes('-'));
+      return entryIsLab && sectionsOverlap(r.section, section);
+    });
+    for (const d of dupLabs) {
+      hits.push({
+        type: 'duplicate_lab',
+        message: `${cleanCourse} (Lab) for Section ${section} is already scheduled on ${d.day} (${d.time}, Room ${d.room}). Shift or replace the existing lab instead.`,
+        conflictingEntry: d
+      });
     }
   }
 
@@ -313,9 +331,11 @@ export default function UpdateRoutine({
       section: effectiveSection,
       faculty: formData.faculty,
       room: formData.room,
+      course: formData.course,
+      isLab: formData.isLab,
       excludeIds: mode === 'shift' ? selectedSourceIds : []
     });
-  }, [routine, formData.day, targetSlots, effectiveSection, formData.faculty, formData.room, mode, selectedSourceIds]);
+  }, [routine, formData.day, targetSlots, effectiveSection, formData.faculty, formData.room, formData.course, formData.isLab, mode, selectedSourceIds]);
 
   // Suggest alternative free rooms & free slots when a conflict occurs
   const freeSuggestions = useMemo(() => {

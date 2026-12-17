@@ -11,6 +11,7 @@ const {
   canonicalSectionByType,
   sectionsOverlap,
   findSlotConflict,
+  findDuplicateLabConflict,
   auditRoutineEntries
 } = require('../utils/routineConflicts');
 
@@ -228,7 +229,7 @@ async function upsertSingleRoomDetail({ room, capacity, hasAC, hasProjector, isL
   };
 }
 
-async function checkMultiSlotConflicts({ day, slots, section, faculty, room, excludeIds = [] }) {
+async function checkMultiSlotConflicts({ day, slots, section, faculty, room, course, isLab, excludeIds = [] }) {
   const slotEntries = await Routine.find({ day, time: { $in: slots } });
   for (const slotTime of slots) {
     const conflict = findSlotConflict(slotEntries, {
@@ -241,13 +242,28 @@ async function checkMultiSlotConflicts({ day, slots, section, faculty, room, exc
     });
     if (conflict) return conflict;
   }
+
+  if (isLab && course) {
+    const sameCourseEntries = await Routine.find({ course: String(course).trim().toUpperCase() });
+    const dupLab = findDuplicateLabConflict(sameCourseEntries, {
+      day,
+      course,
+      section,
+      isLab,
+      excludeIds
+    });
+    if (dupLab) return dupLab;
+  }
+
   return null;
 }
 
-async function checkPendingRequestOverlap({ day, slots, section, room }) {
+async function checkPendingRequestOverlap({ day, slots, section, room, faculty }) {
   const pendingList = await RoutineRequest.find({ status: 'Pending', day });
   const targetRoomKey = normalizeRoomKey(room);
   const isPhysicalRoom = !/^(online|tba)$/i.test(room);
+  const cleanFaculty = String(faculty || '').trim().toUpperCase();
+  const isNamedFaculty = cleanFaculty && !/^(tba|extra)$/i.test(cleanFaculty);
 
   for (const pending of pendingList) {
     const pendingSlots =
@@ -262,8 +278,10 @@ async function checkPendingRequestOverlap({ day, slots, section, room }) {
       isPhysicalRoom &&
       !/^(online|tba)$/i.test(pending.room || '') &&
       normalizeRoomKey(pending.room) === targetRoomKey;
+    const sameFaculty =
+      isNamedFaculty && String(pending.faculty || '').trim().toUpperCase() === cleanFaculty;
 
-    if (sameSection || sameRoom) {
+    if (sameSection || sameRoom || sameFaculty) {
       return pending;
     }
   }
@@ -367,6 +385,8 @@ router.post('/requests', authenticateToken, requireTeacher, async (req, res) => 
       section: cleanSection,
       faculty: cleanFaculty,
       room: cleanRoom,
+      course: cleanCourse,
+      isLab: cleanIsLab,
       excludeIds: cleanType === 'add' ? [] : cleanSourceIds
     });
     if (conflict) {
@@ -374,7 +394,8 @@ router.post('/requests', authenticateToken, requireTeacher, async (req, res) => 
         message: conflict.message,
         conflict: {
           type: conflict.type,
-          conflictingEntry: conflict.conflictingEntry
+          conflictingEntry: conflict.conflictingEntry,
+          conflictingEntries: conflict.conflictingEntries || (conflict.conflictingEntry ? [conflict.conflictingEntry] : [])
         }
       });
     }
@@ -383,7 +404,8 @@ router.post('/requests', authenticateToken, requireTeacher, async (req, res) => 
       day: cleanDay,
       slots,
       section: cleanSection,
-      room: cleanRoom
+      room: cleanRoom,
+      faculty: cleanFaculty
     });
     if (pendingDup) {
       return res.status(409).json({
@@ -456,6 +478,8 @@ router.post('/requests/:id/approve', authenticateToken, requireAdmin, async (req
       section: requestDoc.section,
       faculty: requestDoc.faculty,
       room: requestDoc.room,
+      course: requestDoc.course,
+      isLab: Boolean(requestDoc.isLab),
       excludeIds: reqType === 'add' ? [] : sourceIds
     });
     if (conflict) {
@@ -578,6 +602,8 @@ router.put('/shift', authenticateToken, requireAdmin, async (req, res) => {
       section: cleanSection,
       faculty: cleanFaculty,
       room: cleanRoom,
+      course: cleanCourse,
+      isLab: cleanIsLab,
       excludeIds: cleanSourceIds
     });
     if (conflict) {
@@ -682,7 +708,9 @@ router.post('/', authenticateToken, requireAdmin, async (req, res) => {
       slots,
       section: cleanSection,
       faculty: cleanFaculty,
-      room: cleanRoom
+      room: cleanRoom,
+      course: cleanCourse,
+      isLab: cleanIsLab
     });
     if (conflict) {
       return res.status(409).json({
