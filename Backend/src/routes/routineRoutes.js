@@ -141,10 +141,14 @@ router.post('/upload-file', authenticateToken, requireAdmin, upload.single('file
       });
     }
 
-    if (parsedEntries.length === 0) {
-      return res.status(422).json({
-        message: 'Could not extract valid routine entries. Ensure your spreadsheet has a Routine matrix or Day, Section, Time, Course, Faculty, and Room columns.'
-      });
+    if (paresedEntries.length === 0)
+    {
+      return res.status(400).json
+      (
+        {
+          message : "File is Invalid. try AGAIN"
+        }
+      );
     }
 
     if (dryRun) {
@@ -157,9 +161,10 @@ router.post('/upload-file', authenticateToken, requireAdmin, upload.single('file
       });
     }
 
-    if (mode === 'replace') {
-      await Routine.deleteMany({});
-    }
+   if (mode === 'replace')
+   {
+     await Routine.deleteMany({})
+   }
 
     await Routine.insertMany(parsedEntries);
     await upsertRoomDetailsMap(parsedRoomDetails, parsedEntries);
